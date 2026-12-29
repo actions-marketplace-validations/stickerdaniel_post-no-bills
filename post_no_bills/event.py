@@ -49,7 +49,7 @@ INPUT_NAMES = (
 )
 _LIST_INPUTS = INPUT_NAMES[6:]
 
-_LEVELS = ("off", "model", "job", "tool", "host")
+_LEVELS = ("off", "effort", "tool", "host")
 _MODES = ("error", "warn", "off")
 _OVERRIDES = ("inherit", *_MODES)
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -84,7 +84,7 @@ class InvalidEvent(Exception):
 @dataclass(frozen=True)
 class Policy:
     """What the caller asked the checks to do. Each mode is error, warn or
-    off, with inherit already resolved. model_attribution is off, model, job,
+    off, with inherit already resolved. model_attribution is off, effort,
     tool or host. The two sets hold only what the caller adds to the built-in
     ones, which stay in gitdata and rules."""
 
@@ -113,6 +113,7 @@ class Settings:
     base_ref: str
     base_sha: str
     head_sha: str
+    head_branch: str | None
     title: str
     body: str | None
     login: str
@@ -361,6 +362,16 @@ def _sha(value: Any, where: str) -> str:
     return value
 
 
+def _base_repository_branch(head: dict, repository: str) -> str | None:
+    repo = head.get("repo")
+    if not isinstance(repo, dict) or repo.get("full_name") != repository:
+        return None
+    ref = head.get("ref")
+    if not isinstance(ref, str) or not ref:
+        raise InvalidEvent("pull_request.head.ref is not a branch name")
+    return ref
+
+
 def _read_payload(path: str) -> Any:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -406,6 +417,7 @@ def load(environ: Mapping[str, str]) -> Settings:
     # git check-ref-format --branch judges the rest before the fetch.
     if not isinstance(base_ref, str) or not base_ref:
         raise InvalidEvent("pull_request.base.ref is not a branch name")
+    head_branch = _base_repository_branch(head, repository)
     title = pull.get("title")
     if not isinstance(title, str):
         raise InvalidEvent("pull_request.title is not a string")
@@ -428,6 +440,7 @@ def load(environ: Mapping[str, str]) -> Settings:
         base_ref=base_ref,
         base_sha=_sha(base.get("sha"), "pull_request.base.sha"),
         head_sha=_sha(head.get("sha"), "pull_request.head.sha"),
+        head_branch=head_branch,
         title=title,
         body=body,
         login=login,

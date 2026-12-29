@@ -11,7 +11,7 @@ from post_no_bills import gitdata
 
 from .support import CLAUDE, TOKEN, RemoteTestCase, foreign_commands
 
-_ATTRIBUTION = "Done.\n\nGenerated with Claude Opus 5 for implementation in Claude Code via T3 Code."
+_ATTRIBUTION = "Done.\n\nImplemented with Claude Opus 5 (high) in Claude Code via T3 Code."
 _EMPTY_RANGE = "no commits between base and head"
 
 
@@ -24,7 +24,7 @@ class CleanPullRequestTests(RemoteTestCase):
 
         result = self.remote.run_action(
             self.remote.event(head=head, body=_ATTRIBUTION),
-            {"model-attribution": "model"},
+            {"model-attribution": "effort"},
         )
 
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -34,6 +34,16 @@ class CleanPullRequestTests(RemoteTestCase):
         )
         self.assertNotIn("::error", result.stdout)
         self.assertEqual(os.listdir(self.remote.runner_temp), [])
+
+    def test_linked_disclosure_passes(self) -> None:
+        head = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        self.remote.open_pull_request(head)
+        body = _ATTRIBUTION.replace("via T3 Code.", "via [T3 Code](https://app.t3.codes/threads/e/t).")
+
+        result = self.remote.run_action(self.remote.event(head=head, body=body))
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("0 errors, 0 warnings", result.stdout)
 
     def test_commits_with_an_empty_diff_pass(self) -> None:
         self.remote.commit("Add x", files={"x.txt": "x\n"})
@@ -48,6 +58,27 @@ class CleanPullRequestTests(RemoteTestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("checked 3 commits", result.stdout)
+
+    def test_missing_pull_request_ref_checks_the_event_head_on_a_branch(self) -> None:
+        head = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        self.remote.push(head, "refs/heads/feature")
+
+        result = self.remote.run_action(self.remote.event(head=head))
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("checked 1 commit, 1 changed file", result.stdout)
+
+    def test_missing_pull_request_ref_checks_the_event_head_behind_the_merge_ref(self) -> None:
+        head = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        merge = self.remote.git(
+            "commit-tree", f"{head}^{{tree}}", "-p", self.remote.base, "-p", head, "-m", "Merge"
+        )
+        self.remote.push(merge, "refs/pull/1/merge")
+
+        result = self.remote.run_action(self.remote.event(head=head))
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("checked 1 commit, 1 changed file", result.stdout)
 
     def test_credential_appears_only_in_the_mask_line(self) -> None:
         head = self.remote.commit("Add x", files={"x.txt": "x\n"})
@@ -97,6 +128,35 @@ class RuleTests(RemoteTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error title=Bot co-author trailer in the PR body::", result.stdout)
 
+    def test_linked_disclosure_keeps_trailer_and_identity_checks(self) -> None:
+        trailer = "Co-authored-by: Claude <noreply@anthropic.com>"
+        head = self.remote.commit(f"Add x\n\n{trailer}\n", GIT_AUTHOR_EMAIL=CLAUDE)
+        disclosure = _ATTRIBUTION.replace("via T3 Code.", "via [T3 Code](https://app.t3.codes/threads/e/t).")
+        for prefix in (trailer, f"[Details\n{trailer}\n](https://example.com)"):
+            with self.subTest(prefix=prefix):
+                result = self._run(head, body=f"{prefix}\n\n{disclosure}")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                for title in (
+                    "Bot co-author trailer in the PR body",
+                    "Bot co-author trailer in a commit",
+                    "Bot commit author",
+                ):
+                    self.assertIn(f"::error title={title}::", result.stdout)
+                self.assertNotIn("PR model attribution required", result.stdout)
+
+    def test_link_text_and_destination_keep_unicode_checks(self) -> None:
+        head = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        for link in (
+            "[T3\u200b Code](https://app.t3.codes/threads/e/t)",
+            "[T3 Code](https://app.t3.codes/threads/e/\u200bt)",
+        ):
+            with self.subTest(link=link):
+                body = _ATTRIBUTION.replace("via T3 Code.", f"via {link}.")
+                result = self._run(head, body=body)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("::error title=Invisible character::", result.stdout)
+                self.assertNotIn("PR model attribution required", result.stdout)
+
     def test_command_syntax_in_trailer_names_stays_inert(self) -> None:
         trailers = (
             "Co-authored-by: ##[warning]x <noreply@anthropic.com>\n"
@@ -113,7 +173,7 @@ class RuleTests(RemoteTestCase):
     def test_reads_event_path_from_environment(self) -> None:
         """A null body read through GITHUB_EVENT_PATH fails only when required."""
         head = self.remote.commit("Add x", files={"x.txt": "x\n"})
-        required = self._run(head, body=None, inputs={"model-attribution": "model"})
+        required = self._run(head, body=None, inputs={"model-attribution": "effort"})
         optional = self._run(head, body=None, inputs={"model-attribution": "off"})
         self.assertEqual(required.returncode, 1)
         self.assertIn("::error title=PR model attribution required::", required.stdout)
@@ -191,6 +251,47 @@ class FailClosedTests(RemoteTestCase):
         result = self.remote.run_action(self.remote.event(head=old))
         self._fails_with("head moved since the event", result)
 
+    def test_lagging_pull_request_ref_checks_the_event_head_on_its_branch(self) -> None:
+        old = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        new = self.remote.commit("Add y", files={"y.txt": "y\n"})
+        self.remote.open_pull_request(old)
+        self.remote.push(new, "refs/heads/feature")
+
+        result = self.remote.run_action(self.remote.event(head=new, head_branch="feature"))
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("checked 2 commits, 2 changed files", result.stdout)
+
+    def test_head_moved_since_the_event_fails_with_a_lagging_pull_request_ref(self) -> None:
+        old = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        event_head = self.remote.commit("Add y", files={"y.txt": "y\n"})
+        newest = self.remote.commit("Add z", files={"z.txt": "z\n"})
+        self.remote.open_pull_request(old)
+        self.remote.push(newest, "refs/heads/feature")
+        result = self.remote.run_action(self.remote.event(head=event_head, head_branch="feature"))
+        self._fails_with("head moved since the event", result)
+
+    def test_head_moved_since_the_event_fails_on_its_branch_too(self) -> None:
+        old = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        new = self.remote.commit("Add y", files={"y.txt": "y\n"})
+        self.remote.open_pull_request(new)
+        self.remote.push(new, "refs/heads/feature")
+        result = self.remote.run_action(self.remote.event(head=old, head_branch="feature"))
+        self._fails_with("head moved since the event", result)
+
+    def test_invalid_head_branch_fails(self) -> None:
+        old = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        new = self.remote.commit("Add y", files={"y.txt": "y\n"})
+        self.remote.open_pull_request(old)
+        result = self.remote.run_action(self.remote.event(head=new, head_branch="a..b"))
+        self._fails_with("pull_request.head.ref is not a valid branch name", result)
+
+    def test_head_missing_from_the_base_repository_fails(self) -> None:
+        head = self.remote.commit("Add x", files={"x.txt": "x\n"})
+        result = self.remote.run_action(self.remote.event(head=head))
+        self._fails_with("git fetch failed", result)
+        self.assertIn(head, result.stdout)
+
     def test_base_commit_missing_from_history_fails(self) -> None:
         head = self.remote.commit("Add x", files={"x.txt": "x\n"})
         self.remote.open_pull_request(head)
@@ -260,7 +361,7 @@ class FailClosedTests(RemoteTestCase):
         self.remote.open_pull_request(head)
         event = self.remote.event(head=head)
         self._fails_with(
-            "input model-attribution must be off, model, job, tool or host",
+            "input model-attribution must be off, effort, tool or host",
             self.remote.run_action(event, {"model-attribution": "yes"}),
         )
         self._fails_with(
@@ -274,7 +375,7 @@ class FailClosedTests(RemoteTestCase):
         head = self.remote.commit("Add x", files={"x.txt": "x\n"})
         self.remote.open_pull_request(head)
         result = self.remote.run_action(
-            self.remote.event(head=head), {"model-attributionn": "model"}
+            self.remote.event(head=head), {"model-attributionn": "effort"}
         )
         self._fails_with(
             "::error title=post-no-bills::unknown input(s): 'model-attributionn'\n", result

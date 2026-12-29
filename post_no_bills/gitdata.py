@@ -104,8 +104,8 @@ SUBMODULE = "submodule"
 # other extension cannot be scanned and fails the check. A caller can add
 # extensions; _read joins them to these once.
 BINARY_EXTENSIONS = frozenset({
-    "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz",
-    "woff", "woff2", "ttf", "otf", "mp4", "mov", "mp3", "wav",
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "pdf", "zip", "gz",
+    "woff", "woff2", "ttf", "otf", "mp4", "mov", "mp3", "wav", "mvt",
 })
 
 
@@ -389,26 +389,22 @@ def _read(repo: _Repository, settings: Settings) -> PullRequest:
     extensions = BINARY_EXTENSIONS | settings.policy.additional_binary_extensions
     repo.git("init", "--bare", "--quiet", "--template=")
 
-    # Run inside the fresh repository: there is no reflog for @{-N} to expand.
-    branch = repo.run("check-ref-format", "--branch", settings.base_ref)
-    if branch.returncode != 0 or branch.stdout.rstrip(b"\n") != settings.base_ref.encode():
-        raise GitError("pull_request.base.ref is not a valid branch name")
+    _require_branch(repo, settings.base_ref, "pull_request.base.ref")
 
     # Always the base repository, also for a pull request from a fork. The
     # full history of exactly two refs: no depth, no filter, no tags.
-    repo.git(
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-recurse-submodules",
-        f"{settings.server_url}/{settings.repository}.git",
-        f"refs/heads/{settings.base_ref}:refs/base",
-        f"refs/pull/{settings.number}/head:refs/head",
-        authenticated=True,
-    )
+    pull_ref = f"refs/pull/{settings.number}/head"
+    try:
+        _fetch(repo, settings, pull_ref)
+    except GitError as error:
+        if str(error) != f"git fetch failed: fatal: couldn't find remote ref {pull_ref}":
+            raise
+        _fetch(repo, settings, settings.head_sha)
 
-    fetched_head = repo.git("rev-parse", "--verify", "refs/head^{commit}").decode().strip()
-    if fetched_head != settings.head_sha:
+    if _fetched_head(repo) != settings.head_sha and settings.head_branch is not None:
+        _require_branch(repo, settings.head_branch, "pull_request.head.ref")
+        _fetch(repo, settings, f"refs/heads/{settings.head_branch}")
+    if _fetched_head(repo) != settings.head_sha:
         raise GitError("head moved since the event; the run for the new head decides")
     for name, sha in (("base", settings.base_sha), ("head", settings.head_sha)):
         if repo.run("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
@@ -432,6 +428,30 @@ def _read(repo: _Repository, settings: Settings) -> PullRequest:
     # The pull request is not blamed for what its base branch added.
     files = _changed_files(repo, diff_base, settings.head_sha, extensions)
     return PullRequest(commits, diff_base, files)
+
+
+def _require_branch(repo: _Repository, name: str, where: str) -> None:
+    # Run inside the fresh repository: there is no reflog for @{-N} to expand.
+    branch = repo.run("check-ref-format", "--branch", name)
+    if branch.returncode != 0 or branch.stdout.rstrip(b"\n") != name.encode():
+        raise GitError(f"{where} is not a valid branch name")
+
+
+def _fetch(repo: _Repository, settings: Settings, head: str) -> None:
+    repo.git(
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        f"{settings.server_url}/{settings.repository}.git",
+        f"+refs/heads/{settings.base_ref}:refs/base",
+        f"+{head}:refs/head",
+        authenticated=True,
+    )
+
+
+def _fetched_head(repo: _Repository) -> str:
+    return repo.git("rev-parse", "--verify", "refs/head^{commit}").decode().strip()
 
 
 def _commits(repo: _Repository, revision_range: str) -> list[Commit]:

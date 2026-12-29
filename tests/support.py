@@ -25,7 +25,7 @@ HUMAN = "jane@example.com"
 CLAUDE = "noreply@anthropic.com"
 # The default action inputs require it, so a fixture PR body carries it unless
 # the test is about attribution.
-ATTRIBUTION = "Generated with Claude Opus 5.5 for implementation in Claude Code via T3 Code."
+ATTRIBUTION = "Implemented with Claude Opus 5.5 (xhigh) in Claude Code via T3 Code."
 # A3: every variable a git call may see, besides its GIT_CONFIG_KEY_<n> and
 # GIT_CONFIG_VALUE_<n> pairs.
 GIT_ENVIRONMENT = frozenset({
@@ -175,6 +175,7 @@ class Remote:
         login: str = "jane",
         number: int = 1,
         base_ref: str = "main",
+        head_branch: str | None = None,
     ) -> Path:
         payload = {
             "pull_request": {
@@ -186,6 +187,10 @@ class Remote:
                 "head": {"sha": head},
             }
         }
+        if head_branch is not None:
+            payload["pull_request"]["head"].update(
+                ref=head_branch, repo={"full_name": self.repository}
+            )
         path = self.root / "event.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path

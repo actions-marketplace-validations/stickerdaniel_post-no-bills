@@ -9,7 +9,7 @@ Agents write the code, people sign it. Models are disclosed in the PR body.
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
-  <img alt="Left, agent trailers merged, meh: the Contributors list shows 4, stickerdaniel, claude, cursoragent and codex, after commit messages with Co-authored-by trailers for Claude, Cursor Agent and Codex. Right, show your contributors instead: the list shows stickerdaniel, open, vip and perf, and the PR body ends with Generated with Claude Opus 5.5 for implementation and GPT-6 Pro for review in Claude Code via T3 Code." src="docs/hero-light.png" width="800">
+  <img alt="Left, agent trailers merged, meh: the Contributors list shows 4, stickerdaniel, claude, cursoragent and codex, after commit messages with Co-authored-by trailers for Claude, Cursor Agent and Codex. Right, show your contributors instead: the list shows stickerdaniel, open, vip and perf, and the PR body ends with Implemented with Claude Opus 5.5 (xhigh) and reviewed with GPT-6 Pro (max) in Claude Code via T3 Code." src="docs/hero-light.png" width="800">
 </picture>
 </p>
 
@@ -20,7 +20,7 @@ Coding agents add `Co-authored-by:` trailers to commits, putting their logos in 
 - **Agent trailers.** A `Co-authored-by` line that names a coding agent.
 - **Agent identities.** A commit authored or committed by an agent's address.
 - **Hidden text.** Invisible characters and look-alike letters.
-- **Model disclosure.** The last line of the PR body names the model, the job, the tool and the host.
+- **Model disclosure.** The last line of the PR body names the job, the model and its effort, the tool and the host.
 
 <details>
 <summary><strong>Details</strong></summary>
@@ -50,17 +50,45 @@ jobs:
   post-no-bills:
     runs-on: ubuntu-latest
     steps:
-      - uses: stickerdaniel/post-no-bills@7fd24bb70700c7cab15df1572cd11320b815d7b5 # v3.1.0
+      - uses: stickerdaniel/post-no-bills@2e7a133b472b5cdf9d26e117681041b5d3a2c97b # v4.2.0
 ```
 
 Make `post-no-bills` a required check. Keep the release SHA pinned and give the job no `if:`: GitHub counts a skipped job as passing.
 
+A public repository on GitHub.com needs an Actions policy that allows `pull_request_target`. Since December 2, 2026, GitHub blocks the event without one, and the run ends in `startup_failure`: "GitHub restricts `pull_request_target` on public repositories by default." Add the policy under **Settings**, **Actions**, **Policies**, or run the script below as a repository admin in a clone. An organization or enterprise policy can still block the event.
+
+<details>
+<summary><strong>Admin script</strong></summary>
+
+The script allows `pull_request_target` alone for `.github/workflows/post-no-bills.yml`. Use the path of your workflow file, and add every other event that file has to `allowed_events`.
+
+```bash
+gh api -X POST 'repos/{owner}/{repo}/actions/policies' \
+  -H 'X-GitHub-Api-Version: 2026-03-10' --input - <<'EOF'
+{
+  "name": "Allow pull_request_target for Post No Bills",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {"include": [".github/workflows/post-no-bills.yml"], "exclude": []}
+  },
+  "rules": [
+    {"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}
+  ]
+}
+EOF
+```
+
+</details>
+
+The action refuses `pull_request`. Under that event the workflow file and its inputs come from the pull request, so a pull request could turn its own check off.
+
 Add this to your `AGENTS.md` so agents get the disclosure and trailers right before CI runs:
 
 ```text
-End PR bodies with `Generated with <model> for <job> in <tool> via <host>.`
-Repeat `<model> for <job>` joined by `and`; join jobs with `/`.
-Humans are `Human`. Ask for unknown values.
+End PR bodies with `<Job> with <model> (<effort>) in <tool> via <host>.`
+Repeat `<job> with <model> (<effort>)` joined by `and` for each model that did a job.
+Example: `Implemented with Claude Opus 5.5 (xhigh) and reviewed with GPT-6 Pro (max) in Claude Code via [T3 Code](https://t3.codes).`
+Effort is the run's reasoning setting. Read it for each model where the run reports it: the host's thread settings (T3 Code: `modelSelection`), launch flags, the environment (`$CLAUDE_EFFORT`), a subagent's definition or a delegate call. Humans are `Human`. Ask for other unknown values.
 Keep attribution in that line: before pushing, amend agent `Co-authored-by` trailers out of your commits.
 ```
 
@@ -73,7 +101,7 @@ Violations fail the check by default; unusual spaces warn. Severity inputs accep
 
 | Input | Default | Effect |
 | --- | --- | --- |
-| `model-attribution` | `host` | `off`, `model`, `job`, `tool` or `host`. |
+| `model-attribution` | `host` | `off`, `effort`, `tool` or `host`. |
 | `co-author-trailers` | `error` | `error`, `warn` or `off` for agent trailers in commit messages and the PR body. |
 | `agent-identities` | `error` | `error`, `warn` or `off` for commits authored or committed by an agent's address. |
 | `hidden-unicode` | `error` | `error`, `warn` or `off` for invisible and private-use characters. |
@@ -109,21 +137,25 @@ Set inputs as literals in the workflow on the default branch, never from pull re
 <details>
 <summary><strong>Model attribution</strong></summary>
 
-`host` is the default: model, job, tool and host. Use `Human` for human contributions. `off` turns the check off. A line that passes a stricter level also passes the ones below it.
+`host` is the default: every job with its model and the model's effort, the tool and the host. `effort` is the minimum: every model needs its reasoning setting as the effort. `Human` needs no effort. `off` turns the check off. A line that passes a stricter level also passes the ones below it.
 
-| Last line of the PR body | `model` | `job` | `tool` | `host` |
-| --- | :-: | :-: | :-: | :-: |
-| `Generated with Claude Opus 5.5` | ✓ | ✗ | ✗ | ✗ |
-| `Generated with Claude Opus 5.5 and GPT-6 Pro` | ✓ | ✗ | ✗ | ✗ |
-| `Generated with Claude Opus 5.5 in Claude Code.` | ✓ | ✗ | ✗ | ✗ |
-| `Generated with Claude Opus 5.5 for implementation.` | ✓ | ✓ | ✗ | ✗ |
-| `Generated with Claude Opus 5.5 for implementation and GPT-6 Pro for review.` | ✓ | ✓ | ✗ | ✗ |
-| `Generated with Claude Opus 5.5 for implementation, tests in Claude Code.` | ✓ | ✓ | ✓ | ✗ |
-| `Generated with Claude Opus 5.5 for implementation and GPT-6 Pro for review in Claude Code.` | ✓ | ✓ | ✓ | ✗ |
-| `Generated with Claude Opus 5.5 for implementation in Claude Code via T3 Code.` | ✓ | ✓ | ✓ | ✓ |
-| `Generated with Claude Opus 5.5 for implementation and GPT-6 Pro for review in Claude Code via T3 Code.` | ✓ | ✓ | ✓ | ✓ |
-| `Generated with Claude Opus 5.5 for implementation and GPT-6 Pro in Claude Code.` | ✗ | ✗ | ✗ | ✗ |
-| `Generated with Claude Opus 5.5 for implementation in Claude Code and GPT-6 Pro.` | ✗ | ✗ | ✗ | ✗ |
+A name may be an inline link without a title, such as `[T3 Code](https://t3.codes)`; the check reads its name. The link holds no backslash. Its URL starts with `https://` and holds no space, parenthesis, or angle or square bracket.
+
+| Last line of the PR body | `effort` | `tool` | `host` |
+| --- | :-: | :-: | :-: |
+| `Implemented with Claude Opus 5.5 (xhigh).` | ✓ | ✗ | ✗ |
+| `Implemented with Claude Opus 5.5 (xhigh) in Claude Code.` | ✓ | ✓ | ✗ |
+| `Implemented with Claude Opus 5.5 (xhigh) in Claude Code via T3 Code.` | ✓ | ✓ | ✓ |
+| `Implemented with Claude Opus 5.5 (xhigh) in Claude Code via [T3 Code](https://t3.codes).` | ✓ | ✓ | ✓ |
+| `Implemented with Claude Opus 5.5 (xhigh) and reviewed with GPT-6 Pro (max) in Claude Code via T3 Code.` | ✓ | ✓ | ✓ |
+| `Planned and implemented with Claude Opus 5.5 (max) in Claude Code via T3 Code.` | ✓ | ✓ | ✓ |
+| `Implemented with Claude Opus 5.5 (xhigh) and reviewed with Human in Claude Code via T3 Code.` | ✓ | ✓ | ✓ |
+| `Implemented with Claude Opus 5.5 (xhigh) and reviewed with GPT-6 Pro in Claude Code via T3 Code.` | ✗ | ✗ | ✗ |
+| `Implemented with Claude Opus 5.5.` | ✗ | ✗ | ✗ |
+| `Verified with 35 focused tests. Static checks pass.` | ✗ | ✗ | ✗ |
+| `Implemented with Claude Opus 5.5 (xhigh) and GPT-6 Pro (max) in Claude Code.` | ✗ | ✗ | ✗ |
+| `Generated with Claude Opus 5.5 for implementation in Claude Code via T3 Code.` | ✗ | ✗ | ✗ |
+| `Implemented with Claude Opus 5.5 (xhigh) in Claude Code via [T3 Code].` | ✗ | ✗ | ✗ |
 
 </details>
 

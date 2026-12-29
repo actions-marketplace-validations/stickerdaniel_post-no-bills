@@ -19,7 +19,7 @@ def _payload(**pull_request: object) -> dict:
     pull = {
         "number": 7,
         "title": "feat: Add x",
-        "body":"Generated with GPT-5.6 for implementation in Claude Code.",
+        "body":"Implemented with GPT-5.6 (high) in Claude Code.",
         "user": {"login": "jane"},
         "base": {"ref": "main", "sha": _BASE},
         "head": {"sha": _HEAD},
@@ -72,11 +72,19 @@ class LoadTests(unittest.TestCase):
     def test_reads_body_from_event_file(self) -> None:
         settings = self._load()
         self.assertEqual(settings.title, "feat: Add x")
-        self.assertEqual(settings.body, "Generated with GPT-5.6 for implementation in Claude Code.")
+        self.assertEqual(settings.body, "Implemented with GPT-5.6 (high) in Claude Code.")
         self.assertEqual(settings.number, 7)
         self.assertEqual((settings.base_ref, settings.base_sha, settings.head_sha), ("main", _BASE, _HEAD))
         self.assertEqual(settings.policy.model_attribution, "host")
         self.assertEqual(settings.policy.hidden_unicode, "error")
+
+    def test_head_branch_is_read_only_from_the_base_repository(self) -> None:
+        def head(full_name: str) -> dict:
+            return {"sha": _HEAD, "ref": "feature", "repo": {"full_name": full_name}}
+
+        self.assertEqual(self._load(_payload(head=head("owner/repo"))).head_branch, "feature")
+        self.assertIsNone(self._load(_payload(head=head("fork/repo"))).head_branch)
+        self.assertIsNone(self._load(_payload(head={"sha": _HEAD, "ref": "x", "repo": None})).head_branch)
 
     def test_null_body_is_accepted_as_none(self) -> None:
         self.assertIsNone(self._load(_payload(body=None)).body)
@@ -90,10 +98,10 @@ class LoadTests(unittest.TestCase):
         )
         self.assertEqual(self._load(inputs={"hidden-unicode": "warn"}).policy.hidden_unicode, "warn")
         self.assertEqual(self._load(inputs={"hidden-unicode": "off"}).policy.hidden_unicode, "off")
-        for value in ("true", "false", "yes", ""):
+        for value in ("true", "false", "yes", "", "model", "job"):
             with self.subTest(value=value):
                 self._rejects(
-                    "input model-attribution must be off, model, job, tool or host",
+                    "input model-attribution must be off, effort, tool or host",
                     inputs={"model-attribution": value},
                 )
         for value in ("Error", ""):
@@ -119,6 +127,8 @@ class LoadTests(unittest.TestCase):
             "pull_request.base.ref is not a branch name": (
                 _payload(base={"ref": "", "sha": _BASE}), None),
             "pull_request.user.login is not a string": (_payload(user={"login": None}), None),
+            "pull_request.head.ref is not a branch name": (
+                _payload(head={"sha": _HEAD, "repo": {"full_name": "owner/repo"}}), None),
         }
         for message, (payload, raw) in cases.items():
             with self.subTest(message=message):
@@ -246,7 +256,7 @@ class InputTests(unittest.TestCase):
                 with self.subTest(name=name, value=value):
                     self._refuses(f"input {name} must be inherit, error, warn or off", {name: value})
         self._refuses(
-            "input model-attribution must be off, model, job, tool or host",
+            "input model-attribution must be off, effort, tool or host",
             {"model-attribution": "inherit"},
         )
 
@@ -256,19 +266,20 @@ class InputTests(unittest.TestCase):
         self._refuses("input hidden-unicode must be", {"Hidden-Unicode": "Warn"})
 
     def test_model_attribution_lists_its_levels_in_order(self) -> None:
-        for level in ("off", "model", "job", "tool", "host"):
+        for level in ("off", "effort", "tool", "host"):
             with self.subTest(level=level):
                 self.assertEqual(_policy({"model-attribution": level}).model_attribution, level)
-        for value in ("true", "false", "Host", ""):
+        # model and job were levels in earlier releases.
+        for value in ("model", "job", "true", "false", "Host", ""):
             with self.subTest(value=value):
                 self.assertEqual(
                     self._refuses("input model-attribution must be", {"model-attribution": value}),
-                    f"input model-attribution must be off, model, job, tool or host, got {value!r}",
+                    f"input model-attribution must be off, effort, tool or host, got {value!r}",
                 )
 
     def test_unknown_names_fail(self) -> None:
         self.assertEqual(
-            self._refuses("unknown input", {"model-attributionn": "model"}),
+            self._refuses("unknown input", {"model-attributionn": "effort"}),
             "unknown input(s): 'model-attributionn'",
         )
         # The removed boolean has no alias and no message of its own.
